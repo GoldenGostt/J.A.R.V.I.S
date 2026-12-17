@@ -68,7 +68,12 @@ function init() {
       send({ type: 'play', bytes, sink: cfg.outputDevice, ...fx });
     });
   };
-  const say = text => (queue = queue.then(async () => { await voice.speak(text, play); releaseWin(); }).catch(() => {}));
+  const say = text => (queue = queue.then(async () => {
+    await voice.speak(text, play);
+    const problem = voice.lastSpeakIssue();
+    if (problem) send({ type: 'msg', who: 'alert', text: problem });
+    releaseWin();
+  }).catch(() => {}));
   ipcMain.on('played', () => { if (pendingPlay) pendingPlay(); });
 
   // Permisos: el aviso sale en pantalla y solo se acepta con un clic (no por voz, para que nadie pueda autorizar hablando).
@@ -79,14 +84,19 @@ function init() {
   });
   ipcMain.on('perm', (_e, id, choice) => perms.reply(id, choice));
 
-  async function voiceTurn() {
+  async function voiceTurn(kind) {
     if (busy) return; busy = true;
     try {
-      send({ type: 'state', state: 'listening' });
-      const text = await voice.listen();
-      if (!text) return;
+      let text = '';
+      if (kind !== 'wakeup') {                                     // «Jarvis, wake up» dicho seguido ya viene reconocido
+        send({ type: 'state', state: 'listening' });
+        text = await voice.listen();
+        const issue = voice.lastIssue();                           // si algo falla, se dice en pantalla
+        if (issue) { await showWin(); send({ type: 'msg', who: 'alert', text: issue }); }
+        if (!text) return;
+      }
       await showWin();
-      if (/wake\s*up|despierta|despi[eé]rtate/i.test(text)) {      // «JARVIS, wake up»
+      if (kind === 'wakeup' || /wake\s*up|despierta|despi[eé]rtate/i.test(text)) {      // «JARVIS, wake up»
         send({ type: 'state', state: 'boot' });
         const h = new Date().getHours();
         const hi = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 20 ? 'Buenas tardes' : 'Buenas noches';
@@ -111,7 +121,7 @@ function init() {
   ipcMain.handle('status', () => ({
     gemini: !!cfg.geminiKey, anthropic: !!cfg.apiKey, input: cfg.inputDevice, output: cfg.outputDevice,
     provider: cfg.provider, model: cfg.ollamaModel,
-    voice: cfg.voice, voiceStyle: cfg.voiceStyle, voiceSpeed: cfg.voiceSpeed,
+    voice: cfg.voice, voiceStyle: cfg.voiceStyle, voiceSpeed: cfg.voiceSpeed, tts: cfg.ttsEngine, geminiVoice: cfg.geminiVoice,
   }));
   ipcMain.handle('devices', async () => ({ inputs: voice.inputDevices(), voices: await voice.voices(), styles: voice.styles() }));
   ipcMain.handle('saveSettings', (_e, v) => {
@@ -119,6 +129,8 @@ function init() {
     values.JARVIS_VOICE = v.voice || '';
     values.JARVIS_VOICE_STYLE = v.voiceStyle || 'normal';
     values.JARVIS_VOICE_SPEED = v.voiceSpeed || '0';
+    values.JARVIS_TTS = v.tts === 'gemini' ? 'gemini' : 'windows';
+    if (v.geminiVoice) values.JARVIS_GEMINI_VOICE = v.geminiVoice;
     if (v.gemini) values.GEMINI_API_KEY = v.gemini;
     if (v.anthropic) values.ANTHROPIC_API_KEY = v.anthropic;
     if (v.provider) values.JARVIS_PROVIDER = v.provider;
@@ -134,7 +146,7 @@ function init() {
     send({ type: 'msg', who: 'alert', text: `Recordatorio: ${title}` });
     say(`Recordatorio: ${title}`);
   });
-  voice.wakeLoop(() => voiceTurn(), async text => { await showWin(); send({ type: 'msg', who: 'alert', text }); });
+  voice.wakeLoop(kind => voiceTurn(kind), async text => { await showWin(); send({ type: 'msg', who: 'alert', text }); });
 
   tray = new Tray(path.join(__dirname, 'assets', 'tray.png'));
   tray.setToolTip('J.A.R.V.I.S. BETA0.1');

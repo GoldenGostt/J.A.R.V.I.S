@@ -52,6 +52,7 @@ dialog.high{border-color:#ff5a4d;box-shadow:0 0 40px rgba(255,90,77,.3)}
 dialog.high h2{color:#ff8a80}
 #permX{white-space:pre-wrap;word-break:break-all;margin-top:6px;font:14px/1.5 Consolas,monospace;max-height:40vh;overflow:auto}
 .pv{display:none}.pv.on{display:block}
+.pt{display:none}.pt.on{display:block}
 #miss{color:var(--amber);font-size:14px;margin-bottom:4px}
 #msg{margin-top:10px;font-size:13px;color:var(--cy);min-height:18px}
 @media(max-width:1000px){.side{display:none}.dock{width:92vw;min-width:0}}
@@ -97,6 +98,11 @@ dialog.high h2{color:#ff8a80}
   </div>
   <label>Entrada de audio (micrófono)<select id="dIn"></select></label>
   <label>Salida de audio (altavoces)<select id="dOut"></select></label>
+  <label>Motor de voz<select id="tts"><option value="windows">Voz de Windows (sin internet)</option><option value="gemini">Voz natural de Gemini (grave y elegante; necesita clave de Gemini)</option></select></label>
+  <div id="gvbox" class="pt">
+    <label>Voz de Gemini<select id="gv"><option value="Charon">Charon (grave, informativa)</option><option value="Orus">Orus (firme)</option><option value="Algenib">Algenib (grave y áspera)</option><option value="Alnilam">Alnilam (firme)</option><option value="Iapetus">Iapetus (clara)</option><option value="Fenrir">Fenrir (enérgica)</option></select></label>
+    <small>Pulsa «Probar sonido» para oírla. El «Estilo de voz» solo añade efectos (eco, radio…).</small>
+  </div>
   <label>Voz de Windows<select id="voz"></select></label>
   <label>Estilo de voz<select id="estilo"></select></label>
   <label>Velocidad<select id="vel"><option value="-4">Muy lenta</option><option value="-2">Lenta</option><option value="0">Normal</option><option value="2">Rápida</option><option value="4">Muy rápida</option></select></label>
@@ -216,11 +222,13 @@ function fill(sel,items,current,defLabel){
 let cfgStatus=null;
 const missing=(s,p=s.provider)=>[p==='gemini'&&!s.gemini&&'la clave de Gemini',p==='claude'&&!s.anthropic&&'la clave de Anthropic'].filter(Boolean);
 function syncProv(){
-  const p=$('prov').value;
-  document.querySelectorAll('.pv').forEach(d=>d.classList.toggle('on',d.dataset.p===p));
+  const p=$('prov').value,gv=$('tts').value==='gemini';
+  document.querySelectorAll('.pv').forEach(d=>d.classList.toggle('on',d.dataset.p===p||(gv&&d.dataset.p==='gemini')));
+  $('gvbox').classList.toggle('on',gv);
   const f=cfgStatus?missing(cfgStatus,p):[];
+  if(gv&&cfgStatus&&!cfgStatus.gemini&&!f.includes('la clave de Gemini'))f.push('la clave de Gemini');
   $('miss').textContent=f.length?'Falta '+f.join(' y ')+'. Pégala aquí y pulsa Guardar.':''}
-$('prov').onchange=syncProv;
+$('prov').onchange=syncProv;$('tts').onchange=syncProv;
 async function openCfg(){
   const s=await J.status(),d=await J.devices();let outs=[];
   try{const st=await navigator.mediaDevices.getUserMedia({audio:true});st.getTracks().forEach(t=>t.stop())}catch(e){}
@@ -230,13 +238,13 @@ async function openCfg(){
   fill($('voz'),d.voices,s.voice,'Predeterminada (español)');
   $('estilo').innerHTML=d.styles.map(([v,l])=>`<option value="${esc(v)}">${esc(l)}</option>`).join('');
   $('estilo').value=s.voiceStyle;$('vel').value=String(s.voiceSpeed);
-  $('prov').value=s.provider;$('mod').value=s.model;
+  $('prov').value=s.provider;$('mod').value=s.model;$('tts').value=s.tts;$('gv').value=s.geminiVoice;
   cfgStatus=s;syncProv();
   $('kG').placeholder=s.gemini?'Guardada (déjalo vacío para mantenerla)':'';
   $('kA').placeholder=s.anthropic?'Guardada (déjalo vacío para mantenerla)':'sk-ant-…';
   $('msg').textContent='';$('cfg').showModal()}
 async function save(){
-  await J.saveSettings({voice:$('voz').value,voiceStyle:$('estilo').value,voiceSpeed:$('vel').value,gemini:$('kG').value.trim(),anthropic:$('kA').value.trim(),input:$('dIn').value,output:$('dOut').value,provider:$('prov').value,model:$('mod').value.trim()});
+  await J.saveSettings({voice:$('voz').value,voiceStyle:$('estilo').value,voiceSpeed:$('vel').value,tts:$('tts').value,geminiVoice:$('gv').value,gemini:$('kG').value.trim(),anthropic:$('kA').value.trim(),input:$('dIn').value,output:$('dOut').value,provider:$('prov').value,model:$('mod').value.trim()});
   $('kG').value='';$('kA').value='';$('msg').textContent='Guardado.'}
 $('gear').onclick=openCfg;$('close').onclick=()=>$('cfg').close();
 $('save').onclick=save;

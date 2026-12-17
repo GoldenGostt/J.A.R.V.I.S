@@ -43,6 +43,10 @@ module.exports = {
   get model() { return process.env.JARVIS_MODEL || 'claude-sonnet-5-5'; },
   // Confianza mínima (0-1) para aceptar «JARVIS». Súbela si se activa solo; bájala si no te oye.
   get wakeConfidence() { const v = Number(process.env.JARVIS_WAKE_CONFIDENCE); return v > 0 && v <= 1 ? v : 0.7; },
+  // Motor de voz: windows (sin internet) o gemini (voz natural; necesita la clave de Gemini).
+  get ttsEngine() { return process.env.JARVIS_TTS === 'gemini' ? 'gemini' : 'windows'; },
+  get geminiVoice() { return process.env.JARVIS_GEMINI_VOICE || 'Charon'; },
+  get ttsModel() { return process.env.JARVIS_TTS_MODEL || 'gemini-2.5-flash-preview-tts'; },
   get voice() { return process.env.JARVIS_VOICE || ''; },
   get voiceStyle() { return process.env.JARVIS_VOICE_STYLE || 'normal'; },
   get voiceSpeed() { return Number(process.env.JARVIS_VOICE_SPEED) || 0; },

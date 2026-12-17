@@ -82,9 +82,51 @@ function inputIndex() {
   return i >= 0 ? i : -1;
 }
 
-// --- salida: se genera un WAV con la voz de Windows y la interfaz lo reproduce en el altavoz elegido ---
+// --- salida: se genera un WAV (voz de Windows o voz natural de Gemini) y la interfaz lo reproduce en el altavoz elegido ---
+let speakIssue = '';
+const lastSpeakIssue = () => { const i = speakIssue; speakIssue = ''; return i; };
+
+function pcmWav(pcm, rate) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+async function geminiSpeak(text) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 30000);
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.ttsModel)}:generateContent`, {
+      method: 'POST', signal: ctl.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.geminiKey },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: 'Habla en español con voz grave, serena y elegante, como una inteligencia artificial británica muy refinada: ' + text }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.geminiVoice } } } },
+      }),
+    });
+    if (!res.ok) {
+      let why = '';
+      try { why = ((await res.json()).error || {}).message || ''; } catch { /* sin detalle */ }
+      throw new Error(`error ${res.status}${why ? ': ' + why.slice(0, 120) : ''}`);
+    }
+    const data = await res.json();
+    const part = ((((data.candidates || [])[0] || {}).content || {}).parts || []).find(x => x.inlineData && x.inlineData.data);
+    if (!part) throw new Error('sin audio en la respuesta');
+    return pcmWav(Buffer.from(part.inlineData.data, 'base64'), 24000);   // Gemini devuelve PCM de 16 bits a 24 kHz
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'tardó demasiado' : e.message);
+  } finally { clearTimeout(t); }
+}
+
 async function speak(text, play) {
   const clean = String(text).replace(/```[\s\S]*?```/g, ' El código está en pantalla. ').slice(0, 1500);
+  if (cfg.ttsEngine === 'gemini' && cfg.geminiKey) {
+    try { await play(await geminiSpeak(clean), { pitch: 1, effect: style()[2] }); return; }
+    catch (e) { speakIssue = `La voz de Gemini ha fallado (${e.message}). Uso la voz de Windows.`; }
+  }
   const wav = tmp();
   try {
     await ps(SYNTH, { JARVIS_TEXT: clean, JARVIS_WAV: wav, JARVIS_VOICE: cfg.voice, JARVIS_RATE: String(sapiRate()) });
@@ -119,19 +161,20 @@ function detect(levels) {
   return { speech, stop };
 }
 
+let issue = '';
+const lastIssue = () => { const i = issue; issue = ''; return i; };
+
 async function listen() {
-  // Si venimos de oír «JARVIS», se incluye el último segundo y medio de audio para no perder «…wake up» dicho seguido.
-  const pre = preroll && Date.now() - preroll.t < 3000 ? preroll.frames : [];
-  preroll = null;
+  issue = '';
   const rec = new (recorderLib())(512, inputIndex());
-  const chunks = pre.slice(), levels = [];
-  let speech = false, fresh = 0;
+  const chunks = [], levels = [];
+  let speech = false;
   rec.start();
   try {
-    while (fresh < FPS * 20) {
+    while (chunks.length < FPS * 20) {
       const f = await rec.read();
       chunks.push(Int16Array.from(f));
-      if (++fresh <= 3) continue;                                  // chasquido al abrir el micrófono
+      if (chunks.length <= 3) continue;                            // chasquido al abrir el micrófono
       let sum = 0;
       for (let i = 0; i < f.length; i++) sum += f[i] * f[i];
       levels.push(Math.sqrt(sum / f.length));
@@ -140,20 +183,54 @@ async function listen() {
       if (d.stop) break;
     }
   } finally { try { rec.stop(); } catch {} try { rec.release(); } catch {} }
-  if (!speech) return '';
+  if (!speech) { issue = 'No he detectado tu voz. Revisa la «Entrada de audio» en Configuración (que sea tu micrófono) y que el volumen del micrófono no esté muy bajo.'; return ''; }
+  const buf = wavBuffer(chunks);
+  // Con Gemini, el audio se transcribe en la nube (mucho más preciso que el reconocimiento de Windows).
+  if (cfg.provider === 'gemini' && cfg.geminiKey) {
+    try {
+      const t = await geminiTranscribe(buf);
+      if (!t) issue = 'Gemini no ha entendido el audio. Habla más cerca del micrófono y haz una pausa después de decir «Jarvis».';
+      return t;
+    } catch (e) { issue = `Gemini no ha podido transcribir tu voz (${e.message}). Uso el reconocimiento de Windows, que es menos preciso.`; }
+  }
   const wav = tmp();
   try {
-    fs.writeFileSync(wav, wavBuffer(chunks));
-    return await ps(RECOGNIZE, { JARVIS_WAV: wav });
+    fs.writeFileSync(wav, buf);
+    const text = await ps(RECOGNIZE, { JARVIS_WAV: wav });
+    if (!text && !issue) issue = 'Windows no ha entendido el audio. Instala el idioma español (Configuración de Windows → Hora e idioma → Voz) o usa Gemini como motor de IA, que entiende mucho mejor.';
+    return text;
   } finally { fs.rmSync(wav, { force: true }); }
+}
+
+async function geminiTranscribe(wavBuf) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.geminiModel)}:generateContent`, {
+      method: 'POST', signal: ctl.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.geminiKey },
+      body: JSON.stringify({ contents: [{ parts: [
+        { text: 'Transcribe literalmente lo que se dice en este audio (español). Responde SOLO con la transcripción, sin comillas ni comentarios. Si no hay palabras claras, no respondas nada.' },
+        { inline_data: { mime_type: 'audio/wav', data: wavBuf.toString('base64') } },
+      ] }] }),
+    });
+    if (!res.ok) {
+      let why = '';
+      try { why = ((await res.json()).error || {}).message || ''; } catch { /* sin detalle */ }
+      throw new Error(`error ${res.status}${why ? ': ' + why.slice(0, 120) : ''}`);
+    }
+    const data = await res.json();
+    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+    return parts.map(x => x.text || '').join('').replace(/^["«]+|["»]+$/g, '').trim();
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'tardó demasiado' : e.message);
+  } finally { clearTimeout(t); }
 }
 
 // --- palabra de activación: reconocimiento de Windows (System.Speech) con una gramática de una sola palabra ---
 // No necesita claves ni internet. El audio del micrófono elegido le llega por stdin.
 let restart = false;
 const restartWake = () => { restart = true; };
-let preroll = null;
-const PREROLL_FRAMES = Math.round(FPS * 1.5);
 
 const WAKE_PS = conf => `Add-Type -AssemblyName System.Speech;
 Add-Type -TypeDefinition 'using System; using System.IO;
@@ -174,35 +251,32 @@ public class StdinStream : Stream {
 try{$r=New-Object System.Speech.Recognition.SpeechRecognitionEngine([Globalization.CultureInfo]'es-ES')}
 catch{$r=New-Object System.Speech.Recognition.SpeechRecognitionEngine};
 $c=New-Object System.Speech.Recognition.Choices;
-foreach($w in 'jarvis','yarvis','jarbis','yarbis'){$c.Add($w)};
+foreach($n in 'jarvis','yarvis','jarbis','yarbis'){$c.Add($n);foreach($u in 'despierta','despiértate','wake up','weik ap','ueik ap'){$c.Add("$n $u")}};
 $g=New-Object System.Speech.Recognition.GrammarBuilder; $g.Culture=$r.RecognizerInfo.Culture; $g.Append($c);
 $r.LoadGrammar((New-Object System.Speech.Recognition.Grammar($g)));
 $f=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono);
 $r.SetInputToAudioStream((New-Object StdinStream),$f);
-Register-ObjectEvent $r SpeechRecognized -Action { if($Event.SourceEventArgs.Result.Confidence -ge ${conf}){[Console]::Out.WriteLine('WAKE');[Console]::Out.Flush()} } | Out-Null;
+Register-ObjectEvent $r SpeechRecognized -Action { if($Event.SourceEventArgs.Result.Confidence -ge ${conf}){$t=$Event.SourceEventArgs.Result.Text;if($t -match 'despiert|wake|weik|ueik'){[Console]::Out.WriteLine('WAKEUP')}else{[Console]::Out.WriteLine('WAKE')};[Console]::Out.Flush()} } | Out-Null;
 $r.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple);
 while([StdinStream]::Alive){Start-Sleep -Milliseconds 200}`;
 
 async function waitForWake() {
   const rec = new (recorderLib())(512, inputIndex());
   const p = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', WAKE_PS(cfg.wakeConfidence)], { windowsHide: true });
-  let woke = false, dead = false, err = '';
-  p.stdout.on('data', d => { if (String(d).includes('WAKE')) woke = true; });
+  let woke = '', dead = false, err = '';
+  p.stdout.on('data', d => { const t = String(d); if (t.includes('WAKEUP')) woke = 'wakeup'; else if (t.includes('WAKE')) woke = woke || 'wake'; });
   p.stderr.on('data', d => { err += d; });
   p.on('error', e => { dead = true; err += e.message; });
   p.on('close', () => { dead = true; });
   p.stdin.on('error', () => {});
-  const ring = [];
   rec.start();
   restart = false;
   try {
     for (;;) {
       const frame = await rec.read();
       if (restart) return false;                 // se cambió la configuración: reiniciar escucha
-      if (woke) { preroll = { frames: ring.slice(), t: Date.now() }; return true; }
+      if (woke) return woke;                     // 'wake' (solo «Jarvis») o 'wakeup' («Jarvis, despierta / wake up»)
       if (dead) throw new Error('No se pudo iniciar el reconocimiento de la palabra «JARVIS» (¿está instalado el reconocimiento de voz de Windows?) ' + err.slice(0, 200));
-      ring.push(Int16Array.from(frame));
-      if (ring.length > PREROLL_FRAMES) ring.shift();
       p.stdin.write(Buffer.from(new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)));
     }
   } finally {
@@ -217,7 +291,8 @@ async function wakeLoop(onWake, onProblem) {
   let lastProblem = '';
   for (;;) {
     try {
-      if (await waitForWake()) { lastProblem = ''; await onWake(); }
+      const kind = await waitForWake();
+      if (kind) { lastProblem = ''; await onWake(kind); }
     } catch (e) {
       if (e.message !== lastProblem) { lastProblem = e.message; if (onProblem) onProblem(e.message); }
       await sleep(10000);
@@ -225,4 +300,4 @@ async function wakeLoop(onWake, onProblem) {
   }
 }
 
-module.exports = { speak, listen, wakeLoop, restartWake, inputDevices, voices, styles, detect };
+module.exports = { speak, listen, lastIssue, lastSpeakIssue, wakeLoop, restartWake, inputDevices, voices, styles, detect };
