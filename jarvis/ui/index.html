@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>J.A.R.V.I.S. BETA0.1</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src blob:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--void:#02070c;--cy:#4de8ff;--pale:#d8f8ff;--dim:#1d5666;--amber:#ffc233;--panel:rgba(77,232,255,.05)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:radial-gradient(ellipse at 50% 46%,#07323f 0%,#031219 55%,var(--void) 100%);color:var(--pale);
+  font:15px/1.5 Bahnschift,"Segoe UI",sans-serif;overflow:hidden}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(77,232,255,.03) 0 1px,transparent 1px 4px)}
+.stage{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none}
+canvas{width:min(58vh,56vw,760px);aspect-ratio:1;margin-top:-3vh}
+.side{position:fixed;top:18px;bottom:18px;width:250px;display:flex;flex-direction:column;gap:14px}
+.left{left:18px}.right{right:18px;width:290px}
+.box{border:1px solid var(--dim);background:var(--panel);padding:12px 14px;position:relative;min-height:0;display:flex;flex-direction:column}
+.box.grow{flex:1}
+.box::before,.box::after{content:"";position:absolute;width:10px;height:10px;border:2px solid var(--cy)}
+.box::before{top:-1px;left:-1px;border-right:0;border-bottom:0}
+.box::after{bottom:-1px;right:-1px;border-left:0;border-top:0}
+h2{font-size:13px;font-weight:600;letter-spacing:.08em;color:var(--cy);margin-bottom:8px}
+#clock{font:600 29px/1.1 Consolas,monospace;color:#fff;text-shadow:0 0 12px var(--cy)}
+#clock small{font-size:17px;color:var(--cy)}
+#date{color:var(--cy);margin-top:4px}
+ul{list-style:none;padding:0;overflow:auto;flex:1}
+li{padding:6px 0;border-bottom:1px dashed var(--dim);font-size:14px}
+li time{display:block;font:12px Consolas,monospace;color:var(--cy)}
+li small{display:block;color:var(--cy);font-size:12px}
+.empty{color:var(--dim)}
+.dock{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:min(680px,calc(100vw - 600px));min-width:420px;display:flex;flex-direction:column;gap:8px}
+#state{color:var(--cy);font-size:14px;text-align:center;min-height:21px}
+#log{max-height:20vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px}
+.m{max-width:88%;padding:8px 12px;border-left:2px solid var(--cy);background:rgba(3,18,25,.82);white-space:pre-wrap}
+.m.user{align-self:flex-end;border-left:0;border-right:2px solid var(--amber)}
+.m.alert{border-color:var(--amber);color:var(--amber);align-self:center}
+form{display:flex;gap:8px}
+input,select{background:rgba(0,0,0,.45);border:1px solid var(--dim);color:var(--pale);padding:9px 12px;font:inherit;outline:0;width:100%}
+form input{flex:1}
+input:focus,select:focus,button:focus-visible{border-color:var(--cy);box-shadow:0 0 0 2px rgba(77,232,255,.35)}
+button{background:rgba(2,7,12,.6);border:1px solid var(--cy);color:var(--cy);padding:0 16px;font:inherit;cursor:pointer;min-height:38px}
+button:hover{background:var(--cy);color:var(--void)}
+#top{position:fixed;top:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px}
+#top button{min-height:32px;font-size:13px}
+dialog{margin:auto;width:min(480px,92vw);max-height:92vh;overflow:auto;background:#04161e;color:var(--pale);border:1px solid var(--cy);padding:22px;box-shadow:0 0 40px rgba(77,232,255,.25)}
+dialog::backdrop{background:rgba(2,7,12,.75)}
+dialog label{display:block;margin-top:12px;font-size:14px}
+dialog small{display:block;color:var(--cy);font-size:12px;margin:2px 0 4px}
+.row{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
+dialog.high{border-color:#ff5a4d;box-shadow:0 0 40px rgba(255,90,77,.3)}
+dialog.high h2{color:#ff8a80}
+#permX{white-space:pre-wrap;word-break:break-all;margin-top:6px;font:14px/1.5 Consolas,monospace;max-height:40vh;overflow:auto}
+.pv{display:none}.pv.on{display:block}
+#miss{color:var(--amber);font-size:14px;margin-bottom:4px}
+#msg{margin-top:10px;font-size:13px;color:var(--cy);min-height:18px}
+@media(max-width:1000px){.side{display:none}.dock{width:92vw;min-width:0}}
+</style>
+</head>
+<body>
+<div class="stage"><canvas id="hud"></canvas></div>
+<aside class="side left">
+  <div class="box"><div id="clock">00:00:00<small>.000</small></div><div id="date"></div></div>
+  <div class="box grow"><h2>Agenda</h2><ul id="tasks"><li class="empty">Sin tareas pendientes</li></ul></div>
+</aside>
+<aside class="side right">
+  <div class="box grow"><h2>Noticias del mundo</h2><ul id="news"><li class="empty">Cargando titulares…</li></ul></div>
+</aside>
+<div id="top"><button id="gear" type="button">Configuración</button><button id="full" type="button">Pantalla completa</button></div>
+<div class="dock">
+  <div id="state">En espera. Di «JARVIS».</div>
+  <div id="log" aria-live="polite"></div>
+  <form id="f"><input id="q" autocomplete="off" placeholder="Escribe una orden" aria-label="Orden"><button type="button" id="mic">Hablar</button><button>Enviar</button></form>
+</div>
+
+<dialog id="perm">
+  <h2 id="permT">¿Permitir esta acción?</h2>
+  <p id="permX"></p>
+  <div class="row"><button type="button" id="permNo">Denegar</button><button type="button" id="permSes">Permitir esta sesión</button><button type="button" id="permYes">Permitir</button></div>
+</dialog>
+
+<dialog id="cfg">
+  <h2>Configuración · versión BETA0.1</h2>
+  <p id="miss"></p>
+  <label>Motor de IA<select id="prov"><option value="gemini">Gemini (gratis, en la nube)</option><option value="ollama">IA local gratuita (Ollama)</option><option value="claude">Claude (de pago, el más capaz)</option></select></label>
+  <div class="pv" data-p="gemini">
+    <label>Clave de Gemini<input id="kG" type="password" autocomplete="off"></label>
+    <small>Gratis en aistudio.google.com, botón «Get API key».</small>
+  </div>
+  <div class="pv" data-p="ollama">
+    <small>Local: instala Ollama (ollama.com) y en una terminal ejecuta «ollama pull» con el nombre del modelo.</small>
+    <label>Modelo local<input id="mod" placeholder="qwen2.5:7b"></label>
+  </div>
+  <div class="pv" data-p="claude">
+    <label>Clave de Anthropic<input id="kA" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
+    <small>Se crea en console.anthropic.com, sección API Keys.</small>
+  </div>
+  <label>Entrada de audio (micrófono)<select id="dIn"></select></label>
+  <label>Salida de audio (altavoces)<select id="dOut"></select></label>
+  <label>Voz de Windows<select id="voz"></select></label>
+  <label>Estilo de voz<select id="estilo"></select></label>
+  <label>Velocidad<select id="vel"><option value="-4">Muy lenta</option><option value="-2">Lenta</option><option value="0">Normal</option><option value="2">Rápida</option><option value="4">Muy rápida</option></select></label>
+  <div class="row"><button type="button" id="test">Probar sonido</button><button type="button" id="save">Guardar</button><button type="button" id="close">Cerrar</button></div>
+  <p id="msg"></p>
+</dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+const J=window.jarvis;
+let state='idle',active=true,hudOn=true,clockOn=true;
+const LABELS={idle:'En espera. Di «JARVIS».',boot:'Iniciando sistemas…',listening:'Te escucho…',thinking:'Procesando…',speaking:'Hablando…'};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function setState(s){state=s;$('state').textContent=LABELS[s]||''}
+function addMsg(who,text){const d=document.createElement('div');d.className='m '+who;d.textContent=text;$('log').append(d);$('log').scrollTop=1e9}
+
+/* reloj con milésimas */
+const p=(n,l=2)=>String(n).padStart(l,'0');
+function tick(){if(!active){clockOn=false;return}const d=new Date();
+  $('clock').innerHTML=`${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}<small>.${p(d.getMilliseconds(),3)}</small>`;
+  $('date').textContent=d.toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+  requestAnimationFrame(tick)}
+tick();
+
+/* HUD: círculo central con «J.A.R.V.I.S.» */
+const cv=$('hud'),g=cv.getContext('2d'),C=420,S=3;cv.width=cv.height=C*S;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const SPEED={idle:.18,listening:.7,thinking:1.8,speaking:.9,boot:3.2};
+let ang=0,last=performance.now(),pulse=0;
+function arc(r,a0,a1,w,col,dash=[]){g.beginPath();g.arc(0,0,r,a0,a1);g.lineWidth=w;g.strokeStyle=col;g.setLineDash(dash);g.stroke()}
+function hud(t){
+  if(!active){hudOn=false;return}
+  const dt=Math.min((t-last)/1000,.1);last=t;
+  ang+=dt*(reduce?.03:SPEED[state]);pulse+=dt*(state==='speaking'?8:1.6);
+  g.setTransform(S,0,0,S,0,0);g.clearRect(0,0,C,C);g.translate(C/2,C/2);
+  g.shadowColor='#4de8ff';g.shadowBlur=state==='boot'?22:8;
+  g.save();g.rotate(-ang*.3);                                   // aro exterior con huecos
+  for(const [a,b] of [[.15,1.45],[1.75,3],[3.3,4.55],[4.85,6.1]])arc(204,a,b,2.5,'rgba(77,232,255,.9)');
+  g.restore();
+  g.save();g.rotate(ang*.4);g.strokeStyle='rgba(77,232,255,.75)';g.lineWidth=1.5;g.setLineDash([]); // marcas
+  for(let i=0;i<96;i++){g.rotate(Math.PI/48);g.beginPath();g.moveTo(0,-186);g.lineTo(0,i%4?-195:-200);g.stroke()}
+  g.restore();
+  g.save();g.rotate(ang*.55);                                   // banda azul segmentada
+  arc(158,.8,5.2,30,'rgba(70,160,255,.26)');arc(158,1.6,3.6,30,'rgba(90,190,255,.4)');
+  arc(173,.8,5.2,1.5,'rgba(150,220,255,.9)');arc(143,.8,5.2,1.5,'rgba(150,220,255,.9)');
+  g.fillStyle='#ffc233';g.shadowColor='#ffc233';
+  for(let i=0;i<5;i++){g.beginPath();g.arc(173*Math.cos(2.2+i*.22),173*Math.sin(2.2+i*.22),2.6,0,7);g.fill()}
+  g.restore();g.shadowColor='#4de8ff';
+  g.save();g.rotate(-ang*.9);arc(126,.4,1.6,4,'#ffc233');arc(126,2.1,5.7,1.5,'rgba(216,248,255,.8)',[3,5]);g.restore();
+  arc(116,0,7,3,'rgba(216,248,255,.95)');arc(107,0,7,1,'rgba(77,232,255,.5)');
+  g.fillStyle='rgba(2,10,18,.92)';g.beginPath();g.arc(0,0,104,0,7);g.fill();   // centro
+  const amp=state==='speaking'?7:state==='listening'?4:2;
+  arc(104+Math.sin(pulse)*amp*.5,0,7,1.5,`rgba(77,232,255,${state==='idle'?.35:.8})`);
+  g.shadowBlur=14;g.fillStyle='#effdff';g.textAlign='center';g.textBaseline='middle';
+  g.font='600 19px Bahnschift,"Segoe UI",sans-serif';if('letterSpacing' in g)g.letterSpacing='3px';
+  g.fillText('J.A.R.V.I.S.',1.5,0);
+  requestAnimationFrame(hud)}
+requestAnimationFrame(hud);
+
+/* datos */
+async function refresh(){
+  try{const t=await J.tasks();$('tasks').innerHTML=t.length?t.map(x=>`<li>${esc(x.title)}<time>${esc(x.due.replace('T',' '))}</time></li>`).join(''):'<li class="empty">Sin tareas pendientes</li>'}catch(e){}
+  try{const n=await J.headlines();if(n.length)$('news').innerHTML=n.map(x=>`<li>${esc(x.title)}<small>${esc(x.source)}</small></li>`).join('')}catch(e){}}
+refresh();setInterval(()=>{if(active)refresh()},15000);
+
+/* audio de salida en el altavoz elegido, con tono y efectos */
+async function playBytes(bytes,sink,pitch=1,effect=''){
+  const ctx=new AudioContext();let ended=false;
+  const done=()=>{if(ended)return;ended=true;ctx.close();J.played()};
+  try{
+    if(sink&&ctx.setSinkId)await ctx.setSinkId(sink).catch(()=>{});
+    const src=ctx.createBufferSource();src.buffer=await ctx.decodeAudioData(new Uint8Array(bytes).buffer);
+    src.playbackRate.value=pitch;
+    let out=src,tail=0;
+    const add=n=>{out.connect(n);out=n;return n};
+    const filter=(type,freq)=>{const f=add(ctx.createBiquadFilter());f.type=type;f.frequency.value=freq};
+    if(effect==='radio'){filter('highpass',500);filter('lowpass',3000)}
+    if(effect==='telefono'){filter('highpass',800);filter('lowpass',2200)}
+    if(effect==='robot'){const g=add(ctx.createGain());g.gain.value=0;const o=ctx.createOscillator();o.frequency.value=55;o.connect(g.gain);o.start()}
+    out.connect(ctx.destination);
+    if(effect==='eco'||effect==='cueva'){
+      const cave=effect==='cueva',d=ctx.createDelay(1),fb=ctx.createGain();
+      d.delayTime.value=cave?.18:.06;fb.gain.value=cave?.45:.25;
+      out.connect(d);d.connect(fb);fb.connect(d);fb.connect(ctx.destination);tail=cave?900:250}
+    src.onended=()=>setTimeout(done,tail);src.start();
+  }catch(e){done()}}
+
+const permQ=[];let permCur=null;
+function permNext(){
+  if(permCur||!permQ.length)return;
+  permCur=permQ.shift();const high=permCur.risk==='high';
+  $('permT').textContent=high?'⚠ Acción delicada: ¿permitir?':'¿Permitir esta acción?';
+  $('permX').textContent=permCur.text;$('perm').classList.toggle('high',high);
+  $('permSes').style.display=permCur.canSession?'':'none';
+  $('perm').showModal();$('permNo').focus()}
+function permAnswer(v){
+  if(!permCur)return;J.permReply(permCur.id,v);permCur=null;
+  if($('perm').open)$('perm').close();permNext()}
+$('permNo').onclick=()=>permAnswer('deny');$('permYes').onclick=()=>permAnswer('once');$('permSes').onclick=()=>permAnswer('session');
+$('perm').addEventListener('cancel',e=>{e.preventDefault();permAnswer('deny')});
+
+J.on(m=>{
+  if(m.type==='state')setState(m.state);
+  else if(m.type==='msg')addMsg(m.who,m.text);
+  else if(m.type==='play')playBytes(m.bytes,m.sink,m.pitch,m.effect);
+  else if(m.type==='openSettings')openCfg();
+  else if(m.type==='permission'){permQ.push(m);permNext()}
+  else if(m.type==='fullscreen'){isFull=m.value;$('full').textContent=m.value?'Salir de pantalla completa':'Pantalla completa'}
+  else if(m.type==='visible'){
+    if(!m.value)active=false;
+    else{active=true;last=performance.now();if(!hudOn){hudOn=true;requestAnimationFrame(hud)}if(!clockOn){clockOn=true;tick()}refresh()}}});
+
+/* configuración */
+function fill(sel,items,current,defLabel){
+  sel.innerHTML='<option value="">'+defLabel+'</option>'+items.map(([v,l])=>`<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  sel.value=items.some(([v])=>v===current)?current:''}
+let cfgStatus=null;
+const missing=(s,p=s.provider)=>[p==='gemini'&&!s.gemini&&'la clave de Gemini',p==='claude'&&!s.anthropic&&'la clave de Anthropic'].filter(Boolean);
+function syncProv(){
+  const p=$('prov').value;
+  document.querySelectorAll('.pv').forEach(d=>d.classList.toggle('on',d.dataset.p===p));
+  const f=cfgStatus?missing(cfgStatus,p):[];
+  $('miss').textContent=f.length?'Falta '+f.join(' y ')+'. Pégala aquí y pulsa Guardar.':''}
+$('prov').onchange=syncProv;
+async function openCfg(){
+  const s=await J.status(),d=await J.devices();let outs=[];
+  try{const st=await navigator.mediaDevices.getUserMedia({audio:true});st.getTracks().forEach(t=>t.stop())}catch(e){}
+  try{outs=(await navigator.mediaDevices.enumerateDevices()).filter(x=>x.kind==='audiooutput'&&x.deviceId!=='default'&&x.deviceId!=='communications')}catch(e){}
+  fill($('dIn'),d.inputs.map(n=>[n,n]),s.input,'Predeterminado del sistema');
+  fill($('dOut'),outs.map(o=>[o.deviceId,o.label||'Altavoz']),s.output,'Predeterminado del sistema');
+  fill($('voz'),d.voices,s.voice,'Predeterminada (español)');
+  $('estilo').innerHTML=d.styles.map(([v,l])=>`<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  $('estilo').value=s.voiceStyle;$('vel').value=String(s.voiceSpeed);
+  $('prov').value=s.provider;$('mod').value=s.model;
+  cfgStatus=s;syncProv();
+  $('kG').placeholder=s.gemini?'Guardada (déjalo vacío para mantenerla)':'';
+  $('kA').placeholder=s.anthropic?'Guardada (déjalo vacío para mantenerla)':'sk-ant-…';
+  $('msg').textContent='';$('cfg').showModal()}
+async function save(){
+  await J.saveSettings({voice:$('voz').value,voiceStyle:$('estilo').value,voiceSpeed:$('vel').value,gemini:$('kG').value.trim(),anthropic:$('kA').value.trim(),input:$('dIn').value,output:$('dOut').value,provider:$('prov').value,model:$('mod').value.trim()});
+  $('kG').value='';$('kA').value='';$('msg').textContent='Guardado.'}
+$('gear').onclick=openCfg;$('close').onclick=()=>$('cfg').close();
+$('save').onclick=save;
+$('test').onclick=async()=>{await save();J.testAudio();$('msg').textContent='Guardado. Reproduciendo prueba…'};
+/* Configuración: solo se abre sola la primera vez que se usa JARVIS; después, un aviso en el registro si falta la clave */
+J.startup().then(async st=>{
+  const f=missing(await J.status());if(!f.length)return;
+  if(st.firstRun)openCfg();
+  else if(st.hint)addMsg('alert','Falta '+f.join(' y ')+'. Pulsa «Configuración» para añadirla.')});
+
+/* pantalla completa: botón y F11; Esc la cierra */
+let isFull=false;
+$('full').onclick=()=>J.fullscreen();
+addEventListener('keydown',e=>{
+  if(e.key==='F11'){e.preventDefault();J.fullscreen()}
+  else if(e.key==='Escape'&&isFull&&!document.querySelector('dialog[open]')){e.preventDefault();J.fullscreen()}});
+
+/* entrada de texto */
+$('f').addEventListener('submit',async e=>{e.preventDefault();const t=$('q').value.trim();if(!t)return;
+  $('q').value='';addMsg('user',t);setState('thinking');
+  const r=await J.ask(t);addMsg('jarvis',r);setState('idle');refresh()});
+$('mic').onclick=()=>J.mic();
+</script>
+</body>
+</html>
