@@ -47,4 +47,4 @@ Con la ventana cerrada JARVIS solo mantiene la escucha de la palabra «JARVIS» 
 - La palabra «JARVIS» la detecta el reconocimiento de voz de Windows (necesita el idioma español instalado). Si se activa sola, sube `JARVIS_WAKE_CONFIDENCE` (por defecto 0.7) en `%APPDATA%\JARVIS\.env`; si no te oye, bájala. También puedes usar el botón «Hablar» o escribir.
 - Voz y reconocimiento usan las voces de Windows (instala el idioma español en Configuración si no entiende bien).
 - Datos y claves en `%APPDATA%\JARVIS`.
-- EL PROGRAMA TE PIDIR PERMISO AL USO DE SU PC TOTAL PERO EN EL CODIGO TIENE ESCRITO UNA NORMA ES QUE NO PUEDO HACER NADA MANDADO EXTERNO A TU PC NI NADA ESCRITO EN EL CODIGO NI EN LOS ARCHIVOS PARA QUE SEA TOTAL LA SEGURIDAD Y LA CONFIANZA
+- EL PROGRAMA TE PEIDIRA PERMISO AL USO DE SU DISPOSITIVO TOTAL PERO EN EL CODIGO TIENE ESCRITO UNA NORMA: NO PUEDO HACER NADA MANDADO EXTERNO A TU PC NI NADA ESCRITO EN EL CODIGO NI EN LOS ARCHIVOS PARA QUE SEA TOTAL LA SEGURIDAD Y LA CONFIANZA
