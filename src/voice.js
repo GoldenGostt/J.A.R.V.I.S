@@ -148,11 +148,14 @@ function wavBuffer(chunks) {
 // Decide, con los volúmenes grabados, si ya se ha hablado y si toca parar. Se recalcula en cada trozo,
 // así funciona aunque haya ruido de fondo o se empiece a hablar nada más activar el micrófono.
 const FPS = 16000 / 512;
-function detect(levels) {
-  if (!levels.length) return { speech: false, stop: false };
+const thresholdOf = levels => {
   const sorted = [...levels].sort((a, b) => a - b);
   const floor = sorted[Math.floor(sorted.length * 0.1)];
-  const threshold = Math.max(300, floor * 2.5, sorted[sorted.length - 1] * 0.15);
+  return Math.max(300, floor * 2.5, sorted[sorted.length - 1] * 0.15);
+};
+function detect(levels) {
+  if (!levels.length) return { speech: false, stop: false };
+  const threshold = thresholdOf(levels);
   let loud = 0, last = -1;
   levels.forEach((v, i) => { if (v > threshold) { loud++; last = i; } });
   const speech = loud >= 3;
@@ -161,11 +164,31 @@ function detect(levels) {
   return { speech, stop };
 }
 
+// Última frase dicha en el búfer (hasta una pausa de ~0.45 s hacia atrás): «Jarvis, abre Google» dicho seguido.
+const GAP_FRAMES = Math.round(FPS * 0.45), PAD_FRAMES = 4;
+function lastBurst(ring) {
+  if (ring.length < 8) return null;
+  const thr = thresholdOf(ring.map(r => r.lv));
+  let end = -1;
+  for (let i = ring.length - 1; i >= 0; i--) if (ring[i].lv > thr) { end = i; break; }
+  if (end < 0) return null;
+  let start = end, gap = 0;
+  for (let i = end; i >= 0; i--) {
+    if (ring[i].lv > thr) { gap = 0; start = i; } else if (++gap > GAP_FRAMES) break;
+  }
+  const a = Math.max(0, start - PAD_FRAMES), b = Math.min(ring.length - 1, end + PAD_FRAMES);
+  return { frames: ring.slice(a, b + 1).map(r => r.f), seconds: (end - start + 1) / FPS };
+}
+const INLINE_MIN = 1.4;   // si la frase dura más que «Jarvis» solo, la orden viene incluida
+
 let issue = '';
 const lastIssue = () => { const i = issue; issue = ''; return i; };
 
-async function listen() {
-  issue = '';
+let forceStop = null;                                              // 'send': enviar ya lo grabado · 'cancel': descartar
+const stopListening = how => { forceStop = how; };
+
+async function listen(opts = {}) {
+  issue = ''; forceStop = null;
   const rec = new (recorderLib())(512, inputIndex());
   const chunks = [], levels = [];
   let speech = false;
@@ -173,6 +196,7 @@ async function listen() {
   try {
     while (chunks.length < FPS * 20) {
       const f = await rec.read();
+      if (forceStop) break;
       chunks.push(Int16Array.from(f));
       if (chunks.length <= 3) continue;                            // chasquido al abrir el micrófono
       let sum = 0;
@@ -183,26 +207,35 @@ async function listen() {
       if (d.stop) break;
     }
   } finally { try { rec.stop(); } catch {} try { rec.release(); } catch {} }
-  if (!speech) { issue = 'No he detectado tu voz. Revisa la «Entrada de audio» en Configuración (que sea tu micrófono) y que el volumen del micrófono no esté muy bajo.'; return ''; }
-  const buf = wavBuffer(chunks);
+  if (forceStop === 'cancel') return '';
+  if (!speech) { if (!opts.followUp) issue = 'No he detectado tu voz. Revisa la «Entrada de audio» en Configuración (que sea tu micrófono) y que el volumen del micrófono no esté muy bajo.'; return ''; }
+  return transcribe(chunks, false);
+}
+
+// «lead»: el audio empieza por la palabra «Jarvis» y hay que quitarla.
+const stripName = t => t.replace(/^\s*(jarvis|yarvis|jarbis|yarbis)\b[\s,.:;!¡¿?-]*/i, '').trim();
+async function transcribe(chunks, lead) {
   // Con Gemini, el audio se transcribe en la nube (mucho más preciso que el reconocimiento de Windows).
   if (cfg.provider === 'gemini' && cfg.geminiKey) {
     try {
-      const t = await geminiTranscribe(buf);
-      if (!t) issue = 'Gemini no ha entendido el audio. Habla más cerca del micrófono y haz una pausa después de decir «Jarvis».';
+      const t = lead ? stripName(await geminiTranscribe(wavBuffer(chunks), true)) : await geminiTranscribe(wavBuffer(chunks), false);
+      if (!t && !lead) issue = 'Gemini no ha entendido el audio. Habla más cerca del micrófono y haz una pausa después de decir «Jarvis».';
       return t;
     } catch (e) { issue = `Gemini no ha podido transcribir tu voz (${e.message}). Uso el reconocimiento de Windows, que es menos preciso.`; }
   }
+  const use = lead ? chunks.slice(Math.round(FPS * 0.6)) : chunks;    // sin la palabra «Jarvis»
+  if (!use.length) return '';
   const wav = tmp();
   try {
-    fs.writeFileSync(wav, buf);
+    fs.writeFileSync(wav, wavBuffer(use));
     const text = await ps(RECOGNIZE, { JARVIS_WAV: wav });
-    if (!text && !issue) issue = 'Windows no ha entendido el audio. Instala el idioma español (Configuración de Windows → Hora e idioma → Voz) o usa Gemini como motor de IA, que entiende mucho mejor.';
+    if (!text && !issue && !lead) issue = 'Windows no ha entendido el audio. Instala el idioma español (Configuración de Windows → Hora e idioma → Voz) o usa Gemini como motor de IA, que entiende mucho mejor.';
     return text;
   } finally { fs.rmSync(wav, { force: true }); }
 }
+const transcribeWake = frames => { issue = ''; return transcribe(frames, true); };
 
-async function geminiTranscribe(wavBuf) {
+async function geminiTranscribe(wavBuf, lead) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 20000);
   try {
@@ -210,7 +243,7 @@ async function geminiTranscribe(wavBuf) {
       method: 'POST', signal: ctl.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.geminiKey },
       body: JSON.stringify({ contents: [{ parts: [
-        { text: 'Transcribe literalmente lo que se dice en este audio (español). Responde SOLO con la transcripción, sin comillas ni comentarios. Si no hay palabras claras, no respondas nada.' },
+        { text: (lead ? 'Este audio empieza con el nombre del asistente, «Jarvis», seguido de una orden. ' : '') + 'Transcribe literalmente lo que se dice en este audio (español). Responde SOLO con la transcripción, sin comillas ni comentarios. Si no hay palabras claras, no respondas nada.' },
         { inline_data: { mime_type: 'audio/wav', data: wavBuf.toString('base64') } },
       ] }] }),
     });
@@ -253,10 +286,13 @@ catch{$r=New-Object System.Speech.Recognition.SpeechRecognitionEngine};
 $c=New-Object System.Speech.Recognition.Choices;
 foreach($n in 'jarvis','yarvis','jarbis','yarbis'){$c.Add($n);foreach($u in 'despierta','despiértate','wake up','weik ap','ueik ap'){$c.Add("$n $u")}};
 $g=New-Object System.Speech.Recognition.GrammarBuilder; $g.Culture=$r.RecognizerInfo.Culture; $g.Append($c);
-$r.LoadGrammar((New-Object System.Speech.Recognition.Grammar($g)));
+$g1=New-Object System.Speech.Recognition.Grammar($g);$g1.Name='solo';$r.LoadGrammar($g1);
+try{$n=New-Object System.Speech.Recognition.Choices;foreach($w in 'jarvis','yarvis','jarbis','yarbis'){$n.Add($w)};
+$g2=New-Object System.Speech.Recognition.GrammarBuilder;$g2.Culture=$r.RecognizerInfo.Culture;$g2.Append($n);$g2.AppendWildcard();
+$gw=New-Object System.Speech.Recognition.Grammar($g2);$gw.Name='comodin';$r.LoadGrammar($gw)}catch{};
 $f=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono);
 $r.SetInputToAudioStream((New-Object StdinStream),$f);
-Register-ObjectEvent $r SpeechRecognized -Action { if($Event.SourceEventArgs.Result.Confidence -ge ${conf}){$t=$Event.SourceEventArgs.Result.Text;if($t -match 'despiert|wake|weik|ueik'){[Console]::Out.WriteLine('WAKEUP')}else{[Console]::Out.WriteLine('WAKE')};[Console]::Out.Flush()} } | Out-Null;
+Register-ObjectEvent $r SpeechRecognized -Action { $min=if($Event.SourceEventArgs.Result.Grammar.Name -eq 'comodin'){${(conf * 0.85).toFixed(2)}}else{${conf}}; if($Event.SourceEventArgs.Result.Confidence -ge $min){$t=$Event.SourceEventArgs.Result.Text;if($t -match 'despiert|wake|weik|ueik'){[Console]::Out.WriteLine('WAKEUP')}else{[Console]::Out.WriteLine('WAKE')};[Console]::Out.Flush()} } | Out-Null;
 $r.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple);
 while([StdinStream]::Alive){Start-Sleep -Milliseconds 200}`;
 
@@ -269,14 +305,19 @@ async function waitForWake() {
   p.on('error', e => { dead = true; err += e.message; });
   p.on('close', () => { dead = true; });
   p.stdin.on('error', () => {});
+  const ring = [];
   rec.start();
   restart = false;
   try {
     for (;;) {
       const frame = await rec.read();
       if (restart) return false;                 // se cambió la configuración: reiniciar escucha
-      if (woke) return woke;                     // 'wake' (solo «Jarvis») o 'wakeup' («Jarvis, despierta / wake up»)
+      if (woke) return { kind: woke, burst: lastBurst(ring) };   // 'wake' («Jarvis…») o 'wakeup' («Jarvis, despierta / wake up»)
       if (dead) throw new Error('No se pudo iniciar el reconocimiento de la palabra «JARVIS» (¿está instalado el reconocimiento de voz de Windows?) ' + err.slice(0, 200));
+      let sum = 0;
+      for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+      ring.push({ f: Int16Array.from(frame), lv: Math.sqrt(sum / frame.length) });
+      if (ring.length > FPS * 10) ring.shift();
       p.stdin.write(Buffer.from(new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)));
     }
   } finally {
@@ -291,8 +332,8 @@ async function wakeLoop(onWake, onProblem) {
   let lastProblem = '';
   for (;;) {
     try {
-      const kind = await waitForWake();
-      if (kind) { lastProblem = ''; await onWake(kind); }
+      const w = await waitForWake();
+      if (w) { lastProblem = ''; await onWake(w.kind, w.burst); }
     } catch (e) {
       if (e.message !== lastProblem) { lastProblem = e.message; if (onProblem) onProblem(e.message); }
       await sleep(10000);
@@ -300,4 +341,4 @@ async function wakeLoop(onWake, onProblem) {
   }
 }
 
-module.exports = { speak, listen, lastIssue, lastSpeakIssue, wakeLoop, restartWake, inputDevices, voices, styles, detect };
+module.exports = { speak, listen, stopListening, transcribeWake, lastBurst, INLINE_MIN, lastIssue, lastSpeakIssue, wakeLoop, restartWake, inputDevices, voices, styles, detect };

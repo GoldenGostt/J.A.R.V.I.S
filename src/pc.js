@@ -68,7 +68,7 @@ const writeFile = wrap(async (file, content, overwrite) => {
   const text = String(content ?? '');
   if (text.length > MAX_WRITE) return 'El contenido es demasiado grande.';
   const exists = fs.existsSync(p);
-  if (exists && !overwrite) return 'Ese archivo ya existe. Pregunta al usuario si quiere sobrescribirlo (overwrite=true).';
+  if (exists && !overwrite) return 'Ese archivo ya existe. Si el usuario quiere reemplazarlo, repite la llamada con overwrite=true.';
   const risky = exists || SCRIPT.test(p);
   const what = exists ? 'SOBRESCRIBIR' : 'Crear';
   if (!(await ask('write_file', `${what} el archivo:\n${p}\n(${text.length} caracteres${SCRIPT.test(p) ? ', es un programa o script' : ''})`, risky ? 'high' : 'normal'))) return DENIED;

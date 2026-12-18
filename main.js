@@ -39,8 +39,10 @@ function init() {
   const brain = require('./src/brain');
   const voice = require('./src/voice');
   const perms = require('./src/permissions');
+  const memory = require('./src/memory');
 
   store.init(cfg.dir);
+  memory.init(cfg.dir);
   news.start();
 
   // La ventana de Configuración solo se abre sola la primera vez (quien ya usaba JARVIS no la vuelve a ver).
@@ -68,12 +70,17 @@ function init() {
       send({ type: 'play', bytes, sink: cfg.outputDevice, ...fx });
     });
   };
-  const say = text => (queue = queue.then(async () => {
-    await voice.speak(text, play);
-    const problem = voice.lastSpeakIssue();
-    if (problem) send({ type: 'msg', who: 'alert', text: problem });
-    releaseWin();
-  }).catch(() => {}));
+  let gen = 0;                                                       // «Parar» lo incrementa: lo pendiente deja de hablarse
+  const say = text => {
+    const mine = gen;
+    return (queue = queue.then(async () => {
+      if (mine !== gen) return;
+      await voice.speak(text, (bytes, fx) => (mine === gen ? play(bytes, fx) : Promise.resolve()));
+      const problem = voice.lastSpeakIssue();
+      if (problem) send({ type: 'msg', who: 'alert', text: problem });
+      releaseWin();
+    }).catch(() => {}));
+  };
   ipcMain.on('played', () => { if (pendingPlay) pendingPlay(); });
 
   // Permisos: el aviso sale en pantalla y solo se acepta con un clic (no por voz, para que nadie pueda autorizar hablando).
@@ -84,44 +91,73 @@ function init() {
   });
   ipcMain.on('perm', (_e, id, choice) => perms.reply(id, choice));
 
-  async function voiceTurn(kind) {
-    if (busy) return; busy = true;
+  // Una conversación empieza al decir «Jarvis» y sigue sin repetirlo hasta que callas unos segundos, dices «gracias/adiós» o pulsas Parar.
+  const END_CONVO = /^(vale[,.\s]*)?((muchas )?gracias|adi[oó]s|hasta luego|eso es todo|nada m[aá]s|ya est[aá]( bien)?|c[aá]llate|det[eé]n(te)?|para( ya)?|cancela)([,.\s]+(jarvis|por todo|por tu ayuda|de momento))?[\s.!]*$/i;
+  let convoStop = false;
+
+  async function voiceTurn(kind, burst) {
+    if (busy) return; busy = true; convoStop = false;
+    const turnGen = gen;
+    const talk = t => (turnGen === gen ? say(t) : Promise.resolve());
+    const greet = async () => {                                    // «JARVIS, wake up»
+      send({ type: 'state', state: 'boot' });
+      const h = new Date().getHours();
+      const hi = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 20 ? 'Buenas tardes' : 'Buenas noches';
+      const greeting = `${hi}. Todos los sistemas están en línea.`;
+      send({ type: 'msg', who: 'jarvis', text: greeting });
+      await talk(greeting);
+    };
     try {
-      let text = '';
-      if (kind !== 'wakeup') {                                     // «Jarvis, wake up» dicho seguido ya viene reconocido
+      for (let first = true; !convoStop; first = false) {
+        if (first && kind === 'wakeup') { await showWin(); await greet(); return; }
+        let text = '';
         send({ type: 'state', state: 'listening' });
-        text = await voice.listen();
+        // «Jarvis, abre Google» dicho de una vez: la orden ya está en el audio de la palabra de activación
+        if (first && burst && burst.seconds >= voice.INLINE_MIN) text = await voice.transcribeWake(burst.frames);
+        if (!text) text = await voice.listen({ followUp: !first });  // solo «Jarvis»: ahora escucha la orden
         const issue = voice.lastIssue();                           // si algo falla, se dice en pantalla
         if (issue) { await showWin(); send({ type: 'msg', who: 'alert', text: issue }); }
-        if (!text) return;
+        if (!text || convoStop) return;                            // silencio: la conversación termina
+        await showWin();
+        if (/wake\s*up|despierta|despi[eé]rtate/i.test(text)) { await greet(); return; }
+        send({ type: 'msg', who: 'user', text });
+        if (END_CONVO.test(text.trim())) {
+          send({ type: 'msg', who: 'jarvis', text: 'Cuando quieras.' });
+          send({ type: 'state', state: 'speaking' });
+          await talk('Cuando quieras.');
+          return;
+        }
+        send({ type: 'state', state: 'thinking' });
+        const reply = await brain.ask(text);
+        send({ type: 'msg', who: 'jarvis', text: reply });
+        if (convoStop) return;                                     // Parar mientras pensaba: se muestra pero no se dice
+        send({ type: 'state', state: 'speaking' });
+        await talk(reply);
+        if (convoStop) return;
+        await new Promise(r => setTimeout(r, 400));                // para que no se oiga a sí mismo
       }
-      await showWin();
-      if (kind === 'wakeup' || /wake\s*up|despierta|despi[eé]rtate/i.test(text)) {      // «JARVIS, wake up»
-        send({ type: 'state', state: 'boot' });
-        const h = new Date().getHours();
-        const hi = h < 6 ? 'Buenas noches' : h < 13 ? 'Buenos días' : h < 20 ? 'Buenas tardes' : 'Buenas noches';
-        const greeting = `${hi}. Todos los sistemas están en línea.`;
-        send({ type: 'msg', who: 'jarvis', text: greeting });
-        await say(greeting);
-        return;
-      }
-      send({ type: 'msg', who: 'user', text });
-      send({ type: 'state', state: 'thinking' });
-      const reply = await brain.ask(text);
-      send({ type: 'msg', who: 'jarvis', text: reply });
-      send({ type: 'state', state: 'speaking' });
-      await say(reply);
     } finally { send({ type: 'state', state: 'idle' }); busy = false; }
   }
 
+  ipcMain.handle('stop', () => {                                   // botón Parar: calla, cancela lo pendiente y termina la conversación
+    convoStop = true; gen++; queue = Promise.resolve();
+    voice.stopListening('cancel');
+    send({ type: 'stopAudio' });
+    if (pendingPlay) pendingPlay();
+  });
+  ipcMain.handle('sendVoice', () => voice.stopListening('send'));  // botón Enviar voz: no esperar al silencio
+
   ipcMain.handle('ask', (_e, t) => brain.ask(String(t)));
+  ipcMain.handle('memories', () => memory.list());
+  ipcMain.handle('memAdd', (_e, t) => { try { return memory.add(String(t)); } catch { return null; } });
+  ipcMain.handle('memDel', (_e, id) => memory.remove(id));
   ipcMain.handle('tasks', () => store.listTasks());
   ipcMain.handle('headlines', () => news.latest(8));
   ipcMain.handle('mic', () => { voiceTurn(); });
   ipcMain.handle('status', () => ({
     gemini: !!cfg.geminiKey, anthropic: !!cfg.apiKey, input: cfg.inputDevice, output: cfg.outputDevice,
     provider: cfg.provider, model: cfg.ollamaModel,
-    voice: cfg.voice, voiceStyle: cfg.voiceStyle, voiceSpeed: cfg.voiceSpeed, tts: cfg.ttsEngine, geminiVoice: cfg.geminiVoice,
+    voice: cfg.voice, voiceStyle: cfg.voiceStyle, voiceSpeed: cfg.voiceSpeed, tts: cfg.ttsEngine, geminiVoice: cfg.geminiVoice, ask: cfg.askPermission, chat: cfg.chatPos,
   }));
   ipcMain.handle('devices', async () => ({ inputs: voice.inputDevices(), voices: await voice.voices(), styles: voice.styles() }));
   ipcMain.handle('saveSettings', (_e, v) => {
@@ -129,6 +165,8 @@ function init() {
     values.JARVIS_VOICE = v.voice || '';
     values.JARVIS_VOICE_STYLE = v.voiceStyle || 'normal';
     values.JARVIS_VOICE_SPEED = v.voiceSpeed || '0';
+    values.JARVIS_ASK = v.ask ? '1' : '0';
+    values.JARVIS_CHAT = ['izquierda', 'abajo'].includes(v.chat) ? v.chat : 'derecha';
     values.JARVIS_TTS = v.tts === 'gemini' ? 'gemini' : 'windows';
     if (v.geminiVoice) values.JARVIS_GEMINI_VOICE = v.geminiVoice;
     if (v.gemini) values.GEMINI_API_KEY = v.gemini;
@@ -146,7 +184,7 @@ function init() {
     send({ type: 'msg', who: 'alert', text: `Recordatorio: ${title}` });
     say(`Recordatorio: ${title}`);
   });
-  voice.wakeLoop(kind => voiceTurn(kind), async text => { await showWin(); send({ type: 'msg', who: 'alert', text }); });
+  voice.wakeLoop((kind, burst) => voiceTurn(kind, burst), async text => { await showWin(); send({ type: 'msg', who: 'alert', text }); });
 
   tray = new Tray(path.join(__dirname, 'assets', 'tray.png'));
   tray.setToolTip('J.A.R.V.I.S. BETA0.1');

@@ -11,6 +11,11 @@ contextBridge.exposeInMainWorld('jarvis', {
   played: () => ipcRenderer.send('played'),
   startup: () => ipcRenderer.invoke('startup'),
   fullscreen: () => ipcRenderer.invoke('fullscreen'),
+  memories: () => ipcRenderer.invoke('memories'),
+  memAdd: t => ipcRenderer.invoke('memAdd', t),
+  memDel: id => ipcRenderer.invoke('memDel', id),
+  stop: () => ipcRenderer.invoke('stop'),
+  sendVoice: () => ipcRenderer.invoke('sendVoice'),
   permReply: (id, choice) => ipcRenderer.send('perm', id, choice),
   on: cb => ipcRenderer.on('ui', (_e, m) => cb(m)),
 });

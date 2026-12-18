@@ -43,6 +43,9 @@ module.exports = {
   get model() { return process.env.JARVIS_MODEL || 'claude-sonnet-5-5'; },
   // Confianza mínima (0-1) para aceptar «JARVIS». Súbela si se activa solo; bájala si no te oye.
   get wakeConfidence() { const v = Number(process.env.JARVIS_WAKE_CONFIDENCE); return v > 0 && v <= 1 ? v : 0.7; },
+  // Permisos: por defecto JARVIS actúa sin preguntar; con JARVIS_ASK=1 pide confirmación en pantalla.
+  get askPermission() { return process.env.JARVIS_ASK === '1'; },
+  get chatPos() { return ['izquierda', 'abajo'].includes(process.env.JARVIS_CHAT) ? process.env.JARVIS_CHAT : 'derecha'; },
   // Motor de voz: windows (sin internet) o gemini (voz natural; necesita la clave de Gemini).
   get ttsEngine() { return process.env.JARVIS_TTS === 'gemini' ? 'gemini' : 'windows'; },
   get geminiVoice() { return process.env.JARVIS_GEMINI_VOICE || 'Charon'; },

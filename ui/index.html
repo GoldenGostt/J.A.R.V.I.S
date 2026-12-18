@@ -29,6 +29,10 @@ li{padding:6px 0;border-bottom:1px dashed var(--dim);font-size:14px}
 li time{display:block;font:12px Consolas,monospace;color:var(--cy)}
 li small{display:block;color:var(--cy);font-size:12px}
 .empty{color:var(--dim)}
+.left.wide,.right.wide{width:360px}
+.dock.box{position:relative;left:auto;bottom:auto;transform:none;width:auto;min-width:0;gap:8px}
+.dock.box #log{max-height:none;flex:1}
+.dock.box .m{max-width:100%}
 .dock{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:min(680px,calc(100vw - 600px));min-width:420px;display:flex;flex-direction:column;gap:8px}
 #state{color:var(--cy);font-size:14px;text-align:center;min-height:21px}
 #log{max-height:20vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px}
@@ -53,6 +57,9 @@ dialog.high h2{color:#ff8a80}
 #permX{white-space:pre-wrap;word-break:break-all;margin-top:6px;font:14px/1.5 Consolas,monospace;max-height:40vh;overflow:auto}
 .pv{display:none}.pv.on{display:block}
 .pt{display:none}.pt.on{display:block}
+#memList{max-height:42vh;margin-top:8px}
+#memList li>div{display:flex;gap:8px;justify-content:space-between;align-items:flex-start}
+.x{min-height:26px;padding:0 8px;font-size:12px}
 #miss{color:var(--amber);font-size:14px;margin-bottom:4px}
 #msg{margin-top:10px;font-size:13px;color:var(--cy);min-height:18px}
 @media(max-width:1000px){.side{display:none}.dock{width:92vw;min-width:0}}
@@ -67,12 +74,20 @@ dialog.high h2{color:#ff8a80}
 <aside class="side right">
   <div class="box grow"><h2>Noticias del mundo</h2><ul id="news"><li class="empty">Cargando titulares…</li></ul></div>
 </aside>
-<div id="top"><button id="gear" type="button">Configuración</button><button id="full" type="button">Pantalla completa</button></div>
+<div id="top"><button id="gear" type="button">Configuración</button><button id="memBtn" type="button">Recuerdos</button><button id="full" type="button">Pantalla completa</button></div>
 <div class="dock">
   <div id="state">En espera. Di «JARVIS».</div>
   <div id="log" aria-live="polite"></div>
-  <form id="f"><input id="q" autocomplete="off" placeholder="Escribe una orden" aria-label="Orden"><button type="button" id="mic">Hablar</button><button>Enviar</button></form>
+  <form id="f"><input id="q" autocomplete="off" placeholder="Escribe una orden" aria-label="Orden"><button type="button" id="stop" style="display:none">Parar</button><button type="button" id="mic">Hablar</button><button>Enviar</button></form>
 </div>
+
+<dialog id="mem">
+  <h2>Recuerdos</h2>
+  <small>Lo que JARVIS sabe de ti. Se envía a tu motor de IA en cada conversación. Dile «Jarvis, recuerda que…» o añádelo aquí.</small>
+  <ul id="memList"></ul>
+  <form id="memF" style="margin-top:10px"><input id="memQ" autocomplete="off" placeholder="Añadir un recuerdo"><button>Añadir</button></form>
+  <div class="row"><button type="button" id="memClose">Cerrar</button></div>
+</dialog>
 
 <dialog id="perm">
   <h2 id="permT">¿Permitir esta acción?</h2>
@@ -106,6 +121,9 @@ dialog.high h2{color:#ff8a80}
   <label>Voz de Windows<select id="voz"></select></label>
   <label>Estilo de voz<select id="estilo"></select></label>
   <label>Velocidad<select id="vel"><option value="-4">Muy lenta</option><option value="-2">Lenta</option><option value="0">Normal</option><option value="2">Rápida</option><option value="4">Muy rápida</option></select></label>
+  <label>Posición del chat<select id="chat"><option value="derecha">A la derecha</option><option value="izquierda">A la izquierda</option><option value="abajo">Abajo (centro)</option></select></label>
+  <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="ask" style="width:auto"> Pedir permiso antes de actuar en el PC</label>
+  <small>Desactivado: JARVIS abre apps, mueve y borra archivos (a la Papelera) y ejecuta comandos sin preguntar.</small>
   <div class="row"><button type="button" id="test">Probar sonido</button><button type="button" id="save">Guardar</button><button type="button" id="close">Cerrar</button></div>
   <p id="msg"></p>
 </dialog>
@@ -116,7 +134,7 @@ const J=window.jarvis;
 let state='idle',active=true,hudOn=true,clockOn=true;
 const LABELS={idle:'En espera. Di «JARVIS».',boot:'Iniciando sistemas…',listening:'Te escucho…',thinking:'Procesando…',speaking:'Hablando…'};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function setState(s){state=s;$('state').textContent=LABELS[s]||''}
+function setState(s){state=s;$('state').textContent=LABELS[s]||'';$('mic').textContent=s==='listening'?'Enviar voz':'Hablar';$('stop').style.display=['listening','thinking','speaking'].includes(s)?'':'none'}
 function addMsg(who,text){const d=document.createElement('div');d.className='m '+who;d.textContent=text;$('log').append(d);$('log').scrollTop=1e9}
 
 /* reloj con milésimas */
@@ -176,6 +194,7 @@ async function playBytes(bytes,sink,pitch=1,effect=''){
     if(sink&&ctx.setSinkId)await ctx.setSinkId(sink).catch(()=>{});
     const src=ctx.createBufferSource();src.buffer=await ctx.decodeAudioData(new Uint8Array(bytes).buffer);
     src.playbackRate.value=pitch;
+    window.__stopAudio=()=>{try{src.stop()}catch(e){}done()};
     let out=src,tail=0;
     const add=n=>{out.connect(n);out=n;return n};
     const filter=(type,freq)=>{const f=add(ctx.createBiquadFilter());f.type=type;f.frequency.value=freq};
@@ -208,6 +227,7 @@ J.on(m=>{
   if(m.type==='state')setState(m.state);
   else if(m.type==='msg')addMsg(m.who,m.text);
   else if(m.type==='play')playBytes(m.bytes,m.sink,m.pitch,m.effect);
+  else if(m.type==='stopAudio'){if(window.__stopAudio)window.__stopAudio()}
   else if(m.type==='openSettings')openCfg();
   else if(m.type==='permission'){permQ.push(m);permNext()}
   else if(m.type==='fullscreen'){isFull=m.value;$('full').textContent=m.value?'Salir de pantalla completa':'Pantalla completa'}
@@ -238,13 +258,14 @@ async function openCfg(){
   fill($('voz'),d.voices,s.voice,'Predeterminada (español)');
   $('estilo').innerHTML=d.styles.map(([v,l])=>`<option value="${esc(v)}">${esc(l)}</option>`).join('');
   $('estilo').value=s.voiceStyle;$('vel').value=String(s.voiceSpeed);
-  $('prov').value=s.provider;$('mod').value=s.model;$('tts').value=s.tts;$('gv').value=s.geminiVoice;
+  $('chat').value=s.chat;$('ask').checked=s.ask;$('prov').value=s.provider;$('mod').value=s.model;$('tts').value=s.tts;$('gv').value=s.geminiVoice;
   cfgStatus=s;syncProv();
   $('kG').placeholder=s.gemini?'Guardada (déjalo vacío para mantenerla)':'';
   $('kA').placeholder=s.anthropic?'Guardada (déjalo vacío para mantenerla)':'sk-ant-…';
   $('msg').textContent='';$('cfg').showModal()}
 async function save(){
-  await J.saveSettings({voice:$('voz').value,voiceStyle:$('estilo').value,voiceSpeed:$('vel').value,tts:$('tts').value,geminiVoice:$('gv').value,gemini:$('kG').value.trim(),anthropic:$('kA').value.trim(),input:$('dIn').value,output:$('dOut').value,provider:$('prov').value,model:$('mod').value.trim()});
+  chatPos=$('chat').value;applyChat(chatPos);
+  await J.saveSettings({ask:$('ask').checked,chat:$('chat').value,voice:$('voz').value,voiceStyle:$('estilo').value,voiceSpeed:$('vel').value,tts:$('tts').value,geminiVoice:$('gv').value,gemini:$('kG').value.trim(),anthropic:$('kA').value.trim(),input:$('dIn').value,output:$('dOut').value,provider:$('prov').value,model:$('mod').value.trim()});
   $('kG').value='';$('kA').value='';$('msg').textContent='Guardado.'}
 $('gear').onclick=openCfg;$('close').onclick=()=>$('cfg').close();
 $('save').onclick=save;
@@ -255,18 +276,41 @@ J.startup().then(async st=>{
   if(st.firstRun)openCfg();
   else if(st.hint)addMsg('alert','Falta '+f.join(' y ')+'. Pulsa «Configuración» para añadirla.')});
 
+/* registro de recuerdos */
+async function loadMem(){
+  const items=await J.memories();
+  $('memList').innerHTML=items.length?items.slice().reverse().map(i=>`<li><div><span>${esc(i.text)}<small>${esc(i.ts)}</small></span><button type="button" class="x" data-id="${i.id}" title="Olvidar">✕</button></div></li>`).join(''):'<li class="empty">Aún no hay recuerdos.</li>'}
+$('memBtn').onclick=async()=>{await loadMem();$('mem').showModal();$('memQ').focus()};
+$('memClose').onclick=()=>$('mem').close();
+$('memList').addEventListener('click',async e=>{const b=e.target.closest('button[data-id]');if(!b)return;await J.memDel(Number(b.dataset.id));loadMem()});
+$('memF').addEventListener('submit',async e=>{e.preventDefault();const t=$('memQ').value.trim();if(!t)return;$('memQ').value='';await J.memAdd(t);loadMem()});
+
 /* pantalla completa: botón y F11; Esc la cierra */
 let isFull=false;
+
+/* posición del chat: derecha (por defecto), izquierda o abajo */
+let chatPos='derecha';
+function applyChat(pos){
+  const dock=document.querySelector('.dock'),R=document.querySelector('.right'),L=document.querySelector('.left');
+  const side=innerWidth<1000||pos==='abajo'?null:(pos==='izquierda'?L:R);
+  if(side){side.append(dock);dock.classList.add('box','grow')}
+  else{document.body.append(dock);dock.classList.remove('box','grow')}
+  R.classList.toggle('wide',!!side&&side===R);L.classList.toggle('wide',!!side&&side===L);
+  $('log').scrollTop=1e9}
+addEventListener('resize',()=>applyChat(chatPos));
+J.status().then(s=>{chatPos=s.chat||'derecha';applyChat(chatPos)});
 $('full').onclick=()=>J.fullscreen();
 addEventListener('keydown',e=>{
   if(e.key==='F11'){e.preventDefault();J.fullscreen()}
-  else if(e.key==='Escape'&&isFull&&!document.querySelector('dialog[open]')){e.preventDefault();J.fullscreen()}});
+  else if(e.key==='Escape'&&isFull&&!document.querySelector('dialog[open]')){e.preventDefault();J.fullscreen()}
+  else if(e.key==='Escape'&&!document.querySelector('dialog[open]')&&state!=='idle'){e.preventDefault();J.stop()}});
 
 /* entrada de texto */
 $('f').addEventListener('submit',async e=>{e.preventDefault();const t=$('q').value.trim();if(!t)return;
   $('q').value='';addMsg('user',t);setState('thinking');
   const r=await J.ask(t);addMsg('jarvis',r);setState('idle');refresh()});
-$('mic').onclick=()=>J.mic();
+$('mic').onclick=()=>state==='listening'?J.sendVoice():J.mic();
+$('stop').onclick=()=>J.stop();
 </script>
 </body>
 </html>
